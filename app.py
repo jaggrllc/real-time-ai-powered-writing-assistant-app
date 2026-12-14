@@ -1,5 +1,5 @@
 """
-Writing Assistant - GENERATED APP VERSION 1
+Writing Assistant - GENERATED APP VERSION 1 (patched)
 One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach.
 
 Required Streamlit Secrets (never put keys in this file or on GitHub):
@@ -396,7 +396,7 @@ def render_meter(label):
         glow = f"0 0 18px {color}" if active else "none"
         cells += (f'<div class="light" style="background:{color};opacity:{opacity};'
                   f'box-shadow:{glow};">{VERDICT_ICON[name]} {name.upper()}</div>')
-    st.markdown(f"<style>{''}</style><div class=\"meter\">{cells}</div>", unsafe_allow_html=True)
+    st.markdown(f'<div class="meter">{cells}</div>', unsafe_allow_html=True)
 
 
 def render_confidence(results):
@@ -909,12 +909,15 @@ def fact_tab():
 
 def draft_tab():
     st.subheader("Draft writer")
+    # Define results on every run, not only after the button is clicked
+    results = st.session_state.fact_results or []
+
     kind = st.selectbox("What do you want to write?", list(ARTICLE_TYPES), key="draft_kind")
     socratic = st.checkbox("Include calm Socratic invitations for readers", value=True, key="draft_socratic")
+
     if st.button("Generate draft", type="primary", key="btn_draft"):
         notes = clean_text(st.session_state.main_text)
         if notes:
-            results = st.session_state.fact_results or []
             if not results:
                 st.warning("No fact-check results yet. The draft will not add facts beyond your notes. "
                            "Run Fact-Check first for stronger anchoring.")
@@ -933,6 +936,7 @@ def draft_tab():
     st.text_area("Generated draft (editable)", key="draft_out", height=380)
     if st.session_state.draft_out:
         st.button("Use this draft as Dashboard text", on_click=use_draft)
+
     st.markdown("**Confidence for this draft**")
     st.caption("The meter reflects the most recent fact-check. Re-verify after major edits.")
     render_confidence(results)
