@@ -1,6 +1,6 @@
 """
-Writing Assistant - GENERATED APP VERSION 1 (patched)
-One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach.
+Writing Assistant - GENERATED APP VERSION 1 (patched + Tone & Progression)
+One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach, Tone & Progression.
 
 Required Streamlit Secrets (never put keys in this file or on GitHub):
     OPENAI_API_KEY    = "..."
@@ -24,16 +24,20 @@ import streamlit as st
 from docx import Document
 from openai import OpenAI
 from pypdf import PdfReader
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
 APP_TITLE = "Writing Assistant"
-MAX_CHARS = 30_000                 # max characters per request (about 5,000 words)
+MAX_CHARS = 30_000
 MAX_UPLOAD_MB = 5
 MAX_PDF_PAGES = 50
-MAX_SERP_PER_SESSION = 50          # SerpAPI searches per user session
-MAX_AI_CALLS_PER_10_MIN = 20       # OpenAI requests per session in 10 minutes
+MAX_SERP_PER_SESSION = 50
+MAX_AI_CALLS_PER_10_MIN = 20
 MIN_SECONDS_BETWEEN_AI_CALLS = 2
 MAX_LOGIN_ATTEMPTS = 5
 MAX_CLAIMS = 8
@@ -60,7 +64,6 @@ ARTICLE_TYPES = {
     "Tweets": "a numbered thread of 5 tweets, each 280 characters or fewer, using at most two hashtags per tweet",
 }
 
-# Alphabetical order: Creative, Expand, Fluency, Formal, Shorten, Simple, Standard
 PARAPHRASE_MODES = {
     "Creative": ("Fresh, vivid wording", "Rewrite with fresh, vivid wording and imagery while keeping every fact."),
     "Expand": ("Longer, clearer version", "Expand with clarifying explanations, examples, and transitions. Add no new facts."),
@@ -71,7 +74,6 @@ PARAPHRASE_MODES = {
     "Standard": ("Clear and balanced", "Rewrite clearly and accurately with a natural, balanced tone."),
 }
 
-# Domains preferred by the fact-checker (SUPER POWER #1)
 PREFERRED_NEWS = {
     "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "npr.org", "pbs.org", "nytimes.com",
     "washingtonpost.com", "wsj.com", "theguardian.com", "bloomberg.com", "economist.com",
@@ -79,14 +81,12 @@ PREFERRED_NEWS = {
     "nature.com", "science.org", "who.int", "un.org",
 }
 
-# Words that are not adverbs even though they end in "ly"
 ADV_EXCLUDE = {
     "family", "only", "early", "daily", "holy", "lonely", "likely", "ugly", "silly", "jelly",
     "reply", "supply", "apply", "rely", "belly", "assembly", "friendly", "lovely", "monthly",
     "weekly", "yearly", "italy", "july",
 }
 
-# Simple screen for confrontational wording in AI output (Reply Coach)
 BLOCKLIST = [
     "idiot", "stupid", "moron", "shut up", "liar", "troll", "loser", "dumb", "pathetic",
     "hate you", "clown", "imbecile",
@@ -106,6 +106,27 @@ PASSIVE_RE = re.compile(
     r"understood|won|written))\b",
     re.I,
 )
+
+TONE_FORMATS = [
+    "Short Tweet / Thread",
+    "Children's Story",
+    "Community Article / Blog",
+    "Personal Reflection",
+    "Advocacy Piece",
+]
+CONNECTION_SCOPES = [
+    "Family only",
+    "Family → Neighborhood",
+    "Family → Neighborhood → Community",
+    "Family → Neighborhood → Community → Nation",
+]
+VIBES = [
+    "Playful / Fun",
+    "Warm / Nostalgic",
+    "Grounded / Action-Oriented",
+    "Quietly Hopeful",
+    "Curious / Exploratory",
+]
 
 CSS = """
 <style>
@@ -128,9 +149,7 @@ def get_secret(name):
     except Exception:
         return None
 
-
 def require_login():
-    """Single access code gate. The code lives in Streamlit Secrets."""
     if st.session_state.authed:
         return
     st.title(APP_TITLE)
@@ -155,7 +174,6 @@ def require_login():
             st.error("Incorrect access code.")
     st.stop()
 
-
 def ai_rate_limit_ok():
     now = time.time()
     calls = [t for t in st.session_state.ai_times if now - t < 600]
@@ -169,7 +187,6 @@ def ai_rate_limit_ok():
     st.session_state.ai_times = calls
     return True
 
-
 def serp_budget_ok(n):
     used = st.session_state.serp_used
     if used + n > MAX_SERP_PER_SESSION:
@@ -178,13 +195,10 @@ def serp_budget_ok(n):
         return False
     return True
 
-
 def clean_control(text):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text or "").strip()
 
-
 def clean_text(text, limit=MAX_CHARS):
-    """Input validation: strip control characters, reject empty or oversized input."""
     text = clean_control(text)
     if not text:
         st.warning("Please enter some text first.")
@@ -194,7 +208,6 @@ def clean_text(text, limit=MAX_CHARS):
         return None
     return text
 
-
 # ----------------------------------------------------------------------------
 # AI and search services
 # ----------------------------------------------------------------------------
@@ -202,7 +215,6 @@ def clean_text(text, limit=MAX_CHARS):
 def openai_client():
     key = get_secret("OPENAI_API_KEY")
     return OpenAI(api_key=key) if key else None
-
 
 def ai_chat(system, user, json_mode=False, max_tokens=2000, temperature=0.4):
     client = openai_client()
@@ -226,7 +238,6 @@ def ai_chat(system, user, json_mode=False, max_tokens=2000, temperature=0.4):
         st.error("The AI service returned an error. Please try again in a moment.")
         return None
 
-
 def ai_json(system, user, max_tokens=2000):
     raw = ai_chat(system, user, json_mode=True, max_tokens=max_tokens, temperature=0.2)
     if raw is None:
@@ -238,7 +249,6 @@ def ai_json(system, user, max_tokens=2000):
         return None
     return data if isinstance(data, dict) else {}
 
-
 def source_tier(link):
     host = (urlparse(link).hostname or "").lower()
     if host.startswith("www."):
@@ -248,7 +258,6 @@ def source_tier(link):
     if any(host == d or host.endswith("." + d) for d in PREFERRED_NEWS):
         return "Reputable news or institution", 1
     return "Other source", 2
-
 
 def serp_search(query, num=6):
     key = get_secret("SERPAPI_API_KEY")
@@ -281,9 +290,8 @@ def serp_search(query, num=6):
     results.sort(key=lambda s: s["tier"])
     return results
 
-
 # ----------------------------------------------------------------------------
-# SUPER POWER #1: Fact-Checker
+# Fact-Checker
 # ----------------------------------------------------------------------------
 def extract_claims(text):
     system = (
@@ -303,7 +311,6 @@ def extract_claims(text):
                 "query": str(c.get("search_query") or c["claim"])[:200],
             })
     return claims
-
 
 def classify_claims(claims, evidence):
     payload = []
@@ -347,7 +354,6 @@ def classify_claims(claims, evidence):
                       "links": [], "sources": evidence[i]}
     return out
 
-
 def run_fact_check(text):
     claims = extract_claims(text)
     if not claims:
@@ -364,7 +370,6 @@ def run_fact_check(text):
     progress.empty()
     return classify_claims(claims, evidence)
 
-
 def overall_label(results):
     if not results:
         return None
@@ -375,9 +380,7 @@ def overall_label(results):
         return "Mixed"
     return "Unverified"
 
-
 def draft_claims(results):
-    """Supported and Mixed claims are used. Unverified claims need a user override."""
     usable = []
     for i, c in enumerate(results or []):
         if c["verdict"] in ("Supported", "Mixed"):
@@ -385,7 +388,6 @@ def draft_claims(results):
         elif st.session_state.get(f"ovr_{i}"):
             usable.append((c, "user-approved, unverified"))
     return usable
-
 
 def render_meter(label):
     lights = [("Supported", "#16a34a"), ("Mixed", "#ca8a04"), ("Unverified", "#dc2626")]
@@ -397,7 +399,6 @@ def render_meter(label):
         cells += (f'<div class="light" style="background:{color};opacity:{opacity};'
                   f'box-shadow:{glow};">{VERDICT_ICON[name]} {name.upper()}</div>')
     st.markdown(f'<div class="meter">{cells}</div>', unsafe_allow_html=True)
-
 
 def render_confidence(results):
     label = overall_label(results)
@@ -420,9 +421,8 @@ def render_confidence(results):
             title = (s["title"] or s["link"]).replace("[", "(").replace("]", ")")
             st.markdown(f"- [{title}]({s['link']}) · {s['type']}")
 
-
 # ----------------------------------------------------------------------------
-# Readability (English formulas)
+# Readability
 # ----------------------------------------------------------------------------
 def count_syllables(word):
     w = re.sub(r"[^a-z]", "", word.lower())
@@ -434,11 +434,9 @@ def count_syllables(word):
     w = re.sub(r"^y", "", w)
     return max(1, len(re.findall(r"[aeiouy]+", w)))
 
-
 def split_sentences(text):
     parts = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
     return [p.strip() for p in parts if re.search(r"[A-Za-z]", p)]
-
 
 def readability_stats(text):
     rows = []
@@ -471,7 +469,6 @@ def readability_stats(text):
         "passives": passives, "rows": rows,
     }
 
-
 def interpret_fre(score):
     if score >= 90:
         return "Very easy (about 5th grade)"
@@ -485,7 +482,6 @@ def interpret_fre(score):
         return "Difficult (college level)"
     return "Very difficult (graduate level)"
 
-
 def highlight_html(sentence):
     s = html.escape(sentence)
     s = PASSIVE_RE.sub(lambda m: '<span class="hl-passive">' + m.group(0) + '</span>', s)
@@ -497,7 +493,6 @@ def highlight_html(sentence):
         return '<span class="hl-adv">' + w + '</span>'
 
     return ADV_RE.sub(adv, s)
-
 
 # ----------------------------------------------------------------------------
 # Paraphrase helpers
@@ -511,13 +506,11 @@ def overlap_percent(source, output, n=6):
         return 0.0
     return 100 * len(og & grams(source)) / len(og)
 
-
 def replace_word(text, old, new):
     def repl(m):
         val = new.capitalize() if m.group(0)[:1].isupper() else new
         return val
     return re.sub(rf"\b{re.escape(old)}\b", repl, text, flags=re.I)
-
 
 # ----------------------------------------------------------------------------
 # Export and upload helpers
@@ -531,6 +524,22 @@ def make_docx(title, body):
     doc.save(buf)
     return buf.getvalue()
 
+def make_pdf(title, body):
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter,
+                            rightMargin=0.75*inch, leftMargin=0.75*inch,
+                            topMargin=0.75*inch, bottomMargin=0.75*inch)
+    styles = getSampleStyleSheet()
+    story = []
+    story.append(Paragraph(html.escape(title), styles["Title"]))
+    story.append(Spacer(1, 0.2*inch))
+    for para in body.split("\n"):
+        para = para.strip()
+        if para:
+            story.append(Paragraph(html.escape(para), styles["Normal"]))
+            story.append(Spacer(1, 0.1*inch))
+    doc.build(story)
+    return buf.getvalue()
 
 def extract_upload(f):
     data = f.getvalue()
@@ -549,9 +558,8 @@ def extract_upload(f):
         return "\n".join((p.extract_text() or "") for p in reader.pages)
     raise ValueError("unsupported file type")
 
-
 # ----------------------------------------------------------------------------
-# Prompts (SUPER POWERS #2 to #5 live here)
+# Prompts
 # ----------------------------------------------------------------------------
 def grammar_system(cats, remove_red, language):
     red = ("Also remove redundant words and repeated ideas without changing the meaning."
@@ -562,13 +570,11 @@ def grammar_system(cats, remove_red, language):
             "category\", \"original\": \"exact snippet from the text\", \"suggestion\": \"replacement\", "
             "\"explanation\": \"one short, plain-language reason\"}], \"corrected_text\": \"the full corrected text\"}")
 
-
 def para_system(mode_instr, language, audience):
     return ("You are a professional paraphrasing editor writing in " + language + " for " + audience + ". "
             + mode_instr + " Keep names, numbers, dates, and facts unchanged. Preserve the author's meaning "
             "and human voice. Rephrase naturally rather than copying long passages. Remove redundancy. "
             "Return only the rewritten text.")
-
 
 SYNONYM_SYSTEM = (
     "You are a vocabulary editor. From the text, pick up to 12 meaningful content words (nouns, verbs, "
@@ -576,7 +582,6 @@ SYNONYM_SYSTEM = (
     "5 synonyms in the same language as the text. Return JSON: {\"words\": [{\"word\": \"...\", "
     "\"options\": [\"...\", \"...\"]}]}"
 )
-
 
 def draft_system(kind, audience, language, socratic):
     s = ("You are a skilled human writer and editor writing in " + language + " for " + audience + ". "
@@ -603,7 +608,6 @@ def draft_system(kind, audience, language, socratic):
           "Remove redundancy. Return only the finished piece, with no preface or commentary.")
     return s
 
-
 def draft_user(notes, usable):
     lines = []
     for c, tag in usable:
@@ -612,7 +616,6 @@ def draft_user(notes, usable):
     claims_block = "\n".join(lines) if lines else "(none; add no factual assertions beyond the notes)"
     return "Author notes:\n" + notes + "\n\nVerified claims:\n" + claims_block
 
-
 REPLY_SYSTEM_TMPL = (
     "You help a writer answer a critical or hostile comment in a calm, good-faith way that lowers "
     "defensiveness so quiet readers can judge the facts for themselves. Write in {language} for "
@@ -620,13 +623,18 @@ REPLY_SYSTEM_TMPL = (
     "RULES:\n"
     "- Never insult, mock, threaten, use sarcasm, use all caps, or call the commenter a troll, liar, or bully.\n"
     "- Never assume bad motives. Assume the commenter may be reacting to something real.\n"
-    "- E.A.R. METHOD: E = Express understanding of the concern behind the comment in one sentence. "
+    "- E.A.R. METHOD (Bill Eddy): E = Express understanding of the concern behind the comment in one sentence. "
     "A = Acknowledge any part of the comment that is fair or accurate. R = Reply with clear facts and one "
     "calm, open question.\n"
     "- SOCRATIC QUESTIONS: Use 2 or 3 questions that invite reflection, such as 'What evidence would change "
     "your view?'\n"
-    "- ETHOS (credibility and transparency), LOGOS (evidence and logic), PATHOS (human impact and shared "
-    "values). Use them honestly.\n"
+    "- After the Socratic questions, apply Bill Eddy’s EAR elements in this exact order:\n"
+    "  • EMPATHY (EAR) first — briefly show you understand the feeling or concern behind the comment.\n"
+    "  • Then ETHOS (credibility and transparency).\n"
+    "  • Then ATTENTION (EAR) — show you are carefully paying attention to the specific point raised.\n"
+    "  • Then LOGOS (evidence and logic).\n"
+    "  • Then RESPECT (EAR) — treat the commenter as a person worthy of respect even while disagreeing.\n"
+    "  • Then PATHOS (human impact and shared values). Use them honestly.\n"
     "- Use only the verified facts provided. If a claim is not verified, say so plainly and point to where "
     "the reader can check.\n"
     "- The short reply must be under 60 words. The full reply must be under 150 words.\n"
@@ -635,14 +643,31 @@ REPLY_SYSTEM_TMPL = (
     "Return JSON exactly in this form (do not add extra keys or change the structure): "
     "{{\"what_they_may_care_about\": \"...\", \"validation_line\": \"...\", "
     "\"short_reply\": \"...\", \"full_reply\": \"...\", \"socratic_questions\": [\"...\"], "
-    "\"ethos\": \"...\", \"logos\": \"...\", \"pathos\": \"...\", \"reader_invitation\": \"...\"}}"
+    "\"empathy\": \"...\", \"ethos\": \"...\", \"attention\": \"...\", \"logos\": \"...\", "
+    "\"respect\": \"...\", \"pathos\": \"...\", \"reader_invitation\": \"...\"}}"
 )
 
+def tone_progression_system(fmt, scope, vibe, language, audience):
+    return (
+        f"You are a skilled writing coach helping someone write in {language} for {audience}. "
+        f"Create an implicit, non-preachy piece that gently expands circles of care.\n\n"
+        f"FORMAT: {fmt}\n"
+        f"SCOPE OF CONNECTION: {scope}\n"
+        f"VIBE/ENERGY: {vibe}\n\n"
+        "GUARDRAILS (must follow):\n"
+        "- Never use guilt, duty, obligation, or 'you should' language. Prefer stewardship, neighborliness, showing up, or shared joy.\n"
+        "- Anchor abstract ideas (community, nation) in concrete, tangible details (a specific park, a kitchen table, a school event, a local shop).\n"
+        "- Preserve agency: characters and readers choose to participate because it feels meaningful or fun, never because of pressure.\n"
+        "- Use implicit storytelling. Let the reader notice the expanding circles; do not lecture.\n"
+        "- Keep the tone consistent with the requested vibe.\n\n"
+        "Return JSON: {{\"meta_prompt\": \"a short reusable prompt the user can save\", "
+        "\"starter_draft\": \"a complete short piece (or opening + outline for longer formats) that demonstrates the approach\", "
+        "\"why_it_works\": \"one sentence explaining the implicit move\"}}"
+    )
 
 def flagged_words(*texts):
     joined = " ".join(t for t in texts if t).lower()
     return [w for w in BLOCKLIST if re.search(r"\b" + re.escape(w) + r"\b", joined)]
-
 
 # ----------------------------------------------------------------------------
 # Session state and callbacks
@@ -662,12 +687,10 @@ DEFAULTS = {
     "last_upload": None,
 }
 
-
 def init_state():
     for k, v in DEFAULTS.items():
         if k not in st.session_state:
             st.session_state[k] = copy.deepcopy(v)
-
 
 def clear_all():
     st.session_state.main_text = ""
@@ -682,22 +705,18 @@ def clear_all():
         if k.startswith("ovr_"):
             st.session_state[k] = False
 
-
 def use_corrected():
     g = st.session_state.get("grammar")
     if g and g.get("corrected"):
         st.session_state.main_text = g["corrected"]
 
-
 def use_paraphrase():
     if st.session_state.para_out:
         st.session_state.main_text = st.session_state.para_out
 
-
 def use_draft():
     if st.session_state.draft_out:
         st.session_state.main_text = st.session_state.draft_out
-
 
 def apply_swaps_cb():
     text = st.session_state.para_out
@@ -706,7 +725,6 @@ def apply_swaps_cb():
         if choice and choice != "Keep":
             text = replace_word(text, item["word"], choice)
     st.session_state.para_out = text
-
 
 # ----------------------------------------------------------------------------
 # Layout
@@ -731,7 +749,6 @@ def sidebar():
         st.caption("Privacy: nothing is saved to disk or a database. Your text stays in this browser "
                    "session. When you run a tool, text goes to OpenAI, and search queries go to SerpAPI.")
 
-
 def dashboard():
     st.subheader("Dashboard")
     up = st.file_uploader("Upload .docx, .pdf, or .txt (max 5 MB)", type=["docx", "pdf", "txt"], key="uploader")
@@ -749,7 +766,6 @@ def dashboard():
         placeholder="Paste or type your draft here, or upload a file above.",
     )
     st.caption(f"{len(text):,} / {MAX_CHARS:,} characters per request")
-
 
 def grammar_tab():
     st.subheader("Grammar, clarity, and tone")
@@ -782,7 +798,6 @@ def grammar_tab():
         st.text_area("Corrected text", value=g["corrected"], height=240,
                      key=f"gv_{abs(hash(g['corrected']))}")
         st.button("Use corrected text on Dashboard", on_click=use_corrected)
-
 
 def readability_tab():
     st.subheader("Readability")
@@ -829,7 +844,6 @@ def readability_tab():
         parts.append(inner)
     st.markdown('<div style="line-height:1.9;font-size:1.05rem">' + " ".join(parts) + "</div>",
                 unsafe_allow_html=True)
-
 
 def paraphrase_tab():
     st.subheader("Paraphrase")
@@ -880,7 +894,6 @@ def paraphrase_tab():
     if st.session_state.syn_options:
         st.button("Apply synonym swaps", on_click=apply_swaps_cb)
 
-
 def fact_tab():
     st.subheader("Fact-Check (SUPER POWER #1)")
     st.caption("Claims are pulled from your Dashboard text and searched. Government, university, and "
@@ -907,10 +920,8 @@ def fact_tab():
             )
     render_confidence(results)
 
-
 def draft_tab():
     st.subheader("Draft writer")
-    # Define results on every run, not only after the button is clicked
     results = st.session_state.fact_results or []
 
     kind = st.selectbox("What do you want to write?", list(ARTICLE_TYPES), key="draft_kind")
@@ -941,7 +952,6 @@ def draft_tab():
     st.markdown("**Confidence for this draft**")
     st.caption("The meter reflects the most recent fact-check. Re-verify after major edits.")
     render_confidence(results)
-
 
 def reply_tab():
     st.subheader("Reply Coach (SUPER POWERS #4 and #5)")
@@ -985,40 +995,91 @@ def reply_tab():
     st.markdown("**Socratic questions**")
     for q in data.get("socratic_questions", []):
         st.markdown(f"- {q}")
+    st.markdown("**Empathy (EAR):** " + str(data.get("empathy", "")))
     st.markdown("**Ethos:** " + str(data.get("ethos", "")))
+    st.markdown("**Attention (EAR):** " + str(data.get("attention", "")))
     st.markdown("**Logos:** " + str(data.get("logos", "")))
+    st.markdown("**Respect (EAR):** " + str(data.get("respect", "")))
     st.markdown("**Pathos:** " + str(data.get("pathos", "")))
     st.markdown("**Reader invitation:** " + str(data.get("reader_invitation", "")))
 
+def tone_progression_tab():
+    st.subheader("Tone & Progression — Implicit Connections")
+    st.caption("Gently expand circles of care (family → neighborhood → nation) without preaching. "
+               "Choose the shape, the reach, and the feeling; the app builds a non-guilt, concrete starter.")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        fmt = st.selectbox("Target format", TONE_FORMATS, key="tone_fmt")
+    with c2:
+        scope = st.selectbox("Scope of connection", CONNECTION_SCOPES, key="tone_scope")
+    with c3:
+        vibe = st.selectbox("Vibe / energy", VIBES, key="tone_vibe")
+
+    topic = st.text_input("Optional topic or activity (e.g., helping with groceries, planting trees)",
+                          key="tone_topic", placeholder="Leave blank for a general example")
+
+    if st.button("Generate implicit starter", type="primary", key="btn_tone"):
+        user_msg = f"Topic/activity: {topic or 'a small everyday helpful action'}"
+        with st.spinner("Crafting a non-preachy starter..."):
+            data = ai_json(
+                tone_progression_system(fmt, scope, vibe,
+                                        st.session_state.language,
+                                        st.session_state.audience),
+                user_msg,
+                max_tokens=1800,
+            )
+        if data:
+            st.session_state["tone_data"] = data
+        else:
+            st.session_state.pop("tone_data", None)
+
+    data = st.session_state.get("tone_data")
+    if not data:
+        st.info("Pick a format, scope, and vibe, then generate.")
+        return
+
+    st.markdown("**Reusable meta-prompt**")
+    st.code(data.get("meta_prompt", ""), language=None)
+    st.markdown("**Starter draft**")
+    st.text_area("Draft", value=data.get("starter_draft", ""), height=280, key="tone_draft_display")
+    st.caption("Why it works: " + str(data.get("why_it_works", "")))
+
+    if st.button("Use this draft on Dashboard", key="use_tone"):
+        st.session_state.main_text = data.get("starter_draft", "")
+        st.success("Copied to Dashboard. You can now run Grammar, Fact-Check, or Draft on it.")
 
 def export_section():
     st.divider()
     st.subheader("Export")
     grammar_fix = (st.session_state.grammar or {}).get("corrected", "")
+    tone_draft = (st.session_state.get("tone_data") or {}).get("starter_draft", "")
     sources = {
         "Dashboard text": st.session_state.main_text,
         "Paraphrase": st.session_state.para_out,
         "Generated draft": st.session_state.draft_out,
         "Grammar corrected text": grammar_fix,
+        "Tone & Progression draft": tone_draft,
     }
-    sources = {k: v for k, v in sources.items() if v and v.strip()}
+    sources = {k: v for k, v in sources.items() if v and str(v).strip()}
     if not sources:
         st.caption("Nothing to export yet.")
         return
     choice = st.selectbox("What to export", list(sources), key="export_choice")
-    fmt = st.radio("Format", ["docx", "txt", "md"], horizontal=True, key="export_fmt")
+    fmt = st.radio("Format", ["docx", "txt", "md", "pdf"], horizontal=True, key="export_fmt")
     body = sources[choice]
     base = re.sub(r"\W+", "_", choice.lower()).strip("_") or "export"
     if fmt == "txt":
         st.download_button("Download .txt", body.encode("utf-8"), f"{base}.txt", "text/plain")
     elif fmt == "md":
         st.download_button("Download .md", f"# {choice}\n\n{body}".encode("utf-8"), f"{base}.md", "text/markdown")
+    elif fmt == "pdf":
+        st.download_button("Download .pdf", make_pdf(choice, body), f"{base}.pdf", "application/pdf")
     else:
         st.download_button(
             "Download .docx", make_docx(choice, body), f"{base}.docx",
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
-
 
 def main():
     st.set_page_config(page_title=APP_TITLE, page_icon="✍️", layout="wide")
@@ -1028,7 +1089,10 @@ def main():
     sidebar()
     st.title("✍️ Writing Assistant")
     dashboard()
-    tabs = st.tabs(["Grammar", "Readability", "Paraphrase", "Fact-Check", "Draft", "Reply Coach"])
+    tabs = st.tabs([
+        "Grammar", "Readability", "Paraphrase", "Fact-Check",
+        "Draft", "Reply Coach", "Tone & Progression"
+    ])
     with tabs[0]:
         grammar_tab()
     with tabs[1]:
@@ -1041,8 +1105,9 @@ def main():
         draft_tab()
     with tabs[5]:
         reply_tab()
+    with tabs[6]:
+        tone_progression_tab()
     export_section()
-
 
 if __name__ == "__main__":
     main()
