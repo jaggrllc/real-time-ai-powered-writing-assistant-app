@@ -1,3 +1,6 @@
+Here is the **revised full `app.py`** with your updated `REPLY_SYSTEM_TMPL` inserted (the version with doubled braces so `.format()` no longer raises `KeyError`).
+
+```python
 """
 Writing Assistant - GENERATED APP VERSION 1 (patched)
 One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach.
@@ -632,9 +635,10 @@ REPLY_SYSTEM_TMPL = (
     "- The short reply must be under 60 words. The full reply must be under 150 words.\n"
     "- The reader_invitation is one line that invites readers to check the sources and decide for "
     "themselves, without naming or attacking anyone.\n"
-    "Return JSON: {\"what_they_may_care_about\": \"...\", \"validation_line\": \"...\", "
+    "Return JSON exactly in this form (do not add extra keys or change the structure): "
+    "{{\"what_they_may_care_about\": \"...\", \"validation_line\": \"...\", "
     "\"short_reply\": \"...\", \"full_reply\": \"...\", \"socratic_questions\": [\"...\"], "
-    "\"ethos\": \"...\", \"logos\": \"...\", \"pathos\": \"...\", \"reader_invitation\": \"...\"}"
+    "\"ethos\": \"...\", \"logos\": \"...\", \"pathos\": \"...\", \"reader_invitation\": \"...\"}}"
 )
 
 
