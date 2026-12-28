@@ -1,6 +1,5 @@
 Here is the **revised full `app.py`** with your updated `REPLY_SYSTEM_TMPL` inserted (the version with doubled braces so `.format()` no longer raises `KeyError`).
 
-```python
 """
 Writing Assistant - GENERATED APP VERSION 1 (patched)
 One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach.
