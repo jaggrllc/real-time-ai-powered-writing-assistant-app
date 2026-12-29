@@ -701,7 +701,7 @@ def flagged_words(*texts):
     joined = " ".join(t for t in texts if t).lower()
     return [w for w in BLOCKLIST if re.search(r"\b" + re.escape(w) + r"\b", joined)]
 
-# Reusable correct-me helper
+# Reusable correct-me helper (fixed for main_text widget conflict)
 def apply_correct_me(text, target_key, success_msg="Corrected version applied."):
     cleaned = clean_text(text)
     if not cleaned:
@@ -709,10 +709,18 @@ def apply_correct_me(text, target_key, success_msg="Corrected version applied.")
     with st.spinner("Applying grammar, spelling, and clarity fixes..."):
         data = ai_json(correct_me_system(st.session_state.language), cleaned, max_tokens=4000)
     if data and data.get("corrected_text"):
-        st.session_state[target_key] = data["corrected_text"]
-        st.success(success_msg)
-        if data.get("summary"):
-            st.caption("Summary: " + str(data["summary"]))
+        if target_key == "main_text":
+            # Defer update to avoid StreamlitWidgetAlreadyInstantiatedError
+            st.session_state["_pending_main_text"] = data["corrected_text"]
+            st.session_state["_pending_main_text_msg"] = success_msg
+            if data.get("summary"):
+                st.session_state["_pending_main_text_summary"] = data["summary"]
+            st.rerun()
+        else:
+            st.session_state[target_key] = data["corrected_text"]
+            st.success(success_msg)
+            if data.get("summary"):
+                st.caption("Summary: " + str(data["summary"]))
     else:
         st.warning("Could not generate a correction. Try again.")
 
@@ -973,7 +981,6 @@ def fact_tab():
 
     if st.button("CORRECT ME (Fact-Check source)", key="btn_correct_fact"):
         apply_correct_me(st.session_state.main_text, "main_text", "Corrected source text applied to Dashboard.")
-        st.rerun()
 
     results = st.session_state.fact_results or []
     for i, c in enumerate(results):
@@ -1053,7 +1060,6 @@ def reply_tab():
     data = st.session_state.get("reply_data")
     if data:
         if st.button("CORRECT ME (Reply Coach outputs)", key="btn_correct_reply"):
-            # Correct the main reply fields
             for field in ["short_reply", "full_reply", "reader_invitation"]:
                 if data.get(field):
                     apply_correct_me(data[field], f"reply_{field}_temp")
@@ -1172,6 +1178,16 @@ def main():
     st.set_page_config(page_title=APP_TITLE, page_icon="✍️", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
     init_state()
+
+    # Apply any deferred Dashboard text update BEFORE the widget is created
+    if "_pending_main_text" in st.session_state:
+        st.session_state.main_text = st.session_state.pop("_pending_main_text")
+        msg = st.session_state.pop("_pending_main_text_msg", "Text updated.")
+        summary = st.session_state.pop("_pending_main_text_summary", None)
+        st.success(msg)
+        if summary:
+            st.caption("Summary: " + str(summary))
+
     require_login()
     sidebar()
     st.title("✍️ Writing Assistant")
