@@ -1,5 +1,5 @@
 """
-Writing Assistant - GENERATED APP VERSION 1 (patched + Tone & Progression)
+Writing Assistant - GENERATED APP VERSION 1 (patched + Tone & Progression + CORRECT ME + expanded languages)
 One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach, Tone & Progression.
 
 Required Streamlit Secrets (never put keys in this file or on GitHub):
@@ -49,9 +49,32 @@ AUDIENCES = [
     "Bloggers", "Advocacy writers",
 ]
 LANGUAGES = [
-    "English", "Cantonese Chinese", "Mandarin Chinese", "Filipino (Tagalog)", "French",
-    "Italian", "Russian", "Portuguese", "Spanish (Latin America)",
-    "Spanish (European Spain)", "Ukrainian",
+    "English",
+    "Traditional Cantonese Chinese",
+    "Simplified Cantonese Chinese",
+    "Traditional Mandarin Chinese",
+    "Simplified Mandarin Chinese",
+    "Japanese",
+    "Korean",
+    "Vietnamese",
+    "Thai",
+    "Indonesian",
+    "Hindi",
+    "Bengali",
+    "Tamil",
+    "Malayalam",
+    "Urdu",
+    "Hebrew",
+    "Arabic",
+    "Farsi",
+    "Filipino (Tagalog)",
+    "French",
+    "Italian",
+    "Russian",
+    "Portuguese",
+    "Spanish (Latin America)",
+    "Spanish (European Spain)",
+    "Ukrainian",
 ]
 GRAMMAR_CATS = ["spelling", "grammar", "punctuation", "clarity", "tone", "redundancy", "word choice"]
 
@@ -665,6 +688,15 @@ def tone_progression_system(fmt, scope, vibe, language, audience):
         "\"why_it_works\": \"one sentence explaining the implicit move\"}}"
     )
 
+def correct_me_system(language):
+    return (
+        "You are a careful editor. Correct spelling, grammar, punctuation, and clarity issues "
+        "in the text. Keep the author's voice, meaning, and facts. Do not add new information. "
+        "Do not remove content unless it is pure redundancy. Return JSON: "
+        "{\"corrected_text\": \"the full corrected text\", "
+        "\"summary\": \"one short sentence describing the main kinds of fixes made\"}"
+    )
+
 def flagged_words(*texts):
     joined = " ".join(t for t in texts if t).lower()
     return [w for w in BLOCKLIST if re.search(r"\b" + re.escape(w) + r"\b", joined)]
@@ -759,13 +791,41 @@ def dashboard():
             st.success(f"Loaded {up.name} into the text box.")
         except Exception as e:
             st.error(f"Could not read that file: {e}")
+
+    col_btn, col_note = st.columns([1, 3])
+    with col_btn:
+        if st.button("CORRECT ME", type="primary", key="btn_correct_me"):
+            text = clean_text(st.session_state.main_text)
+            if text:
+                with st.spinner("Applying grammar, spelling, and clarity fixes..."):
+                    data = ai_json(
+                        correct_me_system(st.session_state.language),
+                        text,
+                        max_tokens=4000,
+                    )
+                if data and data.get("corrected_text"):
+                    st.session_state["correct_me_result"] = data
+                    st.session_state.main_text = data["corrected_text"]
+                    st.success("Corrected version applied to the text box.")
+                    if data.get("summary"):
+                        st.caption("Summary: " + str(data["summary"]))
+                else:
+                    st.warning("Could not generate a correction. Try again.")
+    with col_note:
+        st.caption("CORRECT ME fixes grammar, spelling, punctuation, and clarity on the text currently in the box. "
+                   "Use it after copying any draft from the other tabs.")
+
     text = st.text_area(
         "Your draft, notes, or source text",
         key="main_text",
         height=240,
-        placeholder="Paste or type your draft here, or upload a file above.",
+        placeholder="Paste or type your draft here, or upload a file above. Then click CORRECT ME if needed.",
     )
     st.caption(f"{len(text):,} / {MAX_CHARS:,} characters per request")
+
+    if st.session_state.get("correct_me_result"):
+        with st.expander("Last CORRECT ME summary"):
+            st.write(st.session_state["correct_me_result"].get("summary", "No summary available."))
 
 def grammar_tab():
     st.subheader("Grammar, clarity, and tone")
