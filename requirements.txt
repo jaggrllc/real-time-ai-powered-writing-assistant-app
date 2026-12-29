@@ -1,6 +1,15 @@
-streamlit>=1.32.0
-openai>=1.30.0
-requests>=2.31.0
-python-docx>=1.1.0
-pypdf>=4.2.0
-reportlab>=4.1.0
+# Core framework
+streamlit>=1.39.0,<2.0.0
+
+# AI client
+openai>=1.51.0,<2.0.0
+
+# HTTP
+requests>=2.32.0,<3.0.0
+
+# Document handling
+python-docx>=1.1.2,<2.0.0
+pypdf>=5.0.0,<6.0.0
+
+# PDF generation
+reportlab>=4.2.0,<5.0.0
