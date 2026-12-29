@@ -1,5 +1,5 @@
 """
-Writing Assistant - GENERATED APP VERSION 1 (patched + Tone & Progression + CORRECT ME + expanded languages)
+Writing Assistant - GENERATED APP VERSION 1 (patched + Tone & Progression + CORRECT ME on every tab + expanded languages)
 One Streamlit page with tabs: Grammar, Readability, Paraphrase, Fact-Check, Draft, Reply Coach, Tone & Progression.
 
 Required Streamlit Secrets (never put keys in this file or on GitHub):
@@ -701,6 +701,21 @@ def flagged_words(*texts):
     joined = " ".join(t for t in texts if t).lower()
     return [w for w in BLOCKLIST if re.search(r"\b" + re.escape(w) + r"\b", joined)]
 
+# Reusable correct-me helper
+def apply_correct_me(text, target_key, success_msg="Corrected version applied."):
+    cleaned = clean_text(text)
+    if not cleaned:
+        return
+    with st.spinner("Applying grammar, spelling, and clarity fixes..."):
+        data = ai_json(correct_me_system(st.session_state.language), cleaned, max_tokens=4000)
+    if data and data.get("corrected_text"):
+        st.session_state[target_key] = data["corrected_text"]
+        st.success(success_msg)
+        if data.get("summary"):
+            st.caption("Summary: " + str(data["summary"]))
+    else:
+        st.warning("Could not generate a correction. Try again.")
+
 # ----------------------------------------------------------------------------
 # Session state and callbacks
 # ----------------------------------------------------------------------------
@@ -792,40 +807,13 @@ def dashboard():
         except Exception as e:
             st.error(f"Could not read that file: {e}")
 
-    col_btn, col_note = st.columns([1, 3])
-    with col_btn:
-        if st.button("CORRECT ME", type="primary", key="btn_correct_me"):
-            text = clean_text(st.session_state.main_text)
-            if text:
-                with st.spinner("Applying grammar, spelling, and clarity fixes..."):
-                    data = ai_json(
-                        correct_me_system(st.session_state.language),
-                        text,
-                        max_tokens=4000,
-                    )
-                if data and data.get("corrected_text"):
-                    st.session_state["correct_me_result"] = data
-                    st.session_state.main_text = data["corrected_text"]
-                    st.success("Corrected version applied to the text box.")
-                    if data.get("summary"):
-                        st.caption("Summary: " + str(data["summary"]))
-                else:
-                    st.warning("Could not generate a correction. Try again.")
-    with col_note:
-        st.caption("CORRECT ME fixes grammar, spelling, punctuation, and clarity on the text currently in the box. "
-                   "Use it after copying any draft from the other tabs.")
-
     text = st.text_area(
         "Your draft, notes, or source text",
         key="main_text",
         height=240,
-        placeholder="Paste or type your draft here, or upload a file above. Then click CORRECT ME if needed.",
+        placeholder="Paste or type your draft here, or upload a file above. Use the CORRECT ME button inside any tab to clean the text for that section.",
     )
     st.caption(f"{len(text):,} / {MAX_CHARS:,} characters per request")
-
-    if st.session_state.get("correct_me_result"):
-        with st.expander("Last CORRECT ME summary"):
-            st.write(st.session_state["correct_me_result"].get("summary", "No summary available."))
 
 def grammar_tab():
     st.subheader("Grammar, clarity, and tone")
@@ -854,9 +842,14 @@ def grammar_tab():
     for n, i in enumerate(issues, 1):
         st.markdown(f"**{n}. {str(i.get('category', '')).title()}:** “{i.get('original', '')}” → “{i.get('suggestion', '')}”")
         st.caption(str(i.get("explanation", "")))
-    if g["corrected"]:
+    if g.get("corrected"):
         st.text_area("Corrected text", value=g["corrected"], height=240,
                      key=f"gv_{abs(hash(g['corrected']))}")
+        if st.button("CORRECT ME (Grammar)", key="btn_correct_grammar"):
+            apply_correct_me(g["corrected"], "grammar_corrected_temp")
+            if "grammar_corrected_temp" in st.session_state:
+                st.session_state.grammar["corrected"] = st.session_state.grammar_corrected_temp
+                st.rerun()
         st.button("Use corrected text on Dashboard", on_click=use_corrected)
 
 def readability_tab():
@@ -867,6 +860,9 @@ def readability_tab():
         return
     if st.session_state.language != "English":
         st.info("Readability formulas are built for English. Scores are approximate for other languages.")
+    if st.button("CORRECT ME (Readability)", key="btn_correct_read"):
+        apply_correct_me(text, "main_text", "Corrected version applied to Dashboard text.")
+        st.rerun()
     stats = readability_stats(text)
     if not stats:
         st.warning("Not enough words to score.")
@@ -922,6 +918,11 @@ def paraphrase_tab():
                 st.session_state.para_out = out.strip()
                 st.session_state.syn_options = []
 
+    if st.session_state.para_out:
+        if st.button("CORRECT ME (Paraphrase)", key="btn_correct_para"):
+            apply_correct_me(st.session_state.para_out, "para_out", "Corrected paraphrase applied.")
+            st.rerun()
+
     st.text_area("Paraphrased text", key="para_out", height=260)
     out = st.session_state.para_out
     if out:
@@ -970,6 +971,10 @@ def fact_tab():
                     if k.startswith("ovr_"):
                         st.session_state[k] = False
 
+    if st.button("CORRECT ME (Fact-Check source)", key="btn_correct_fact"):
+        apply_correct_me(st.session_state.main_text, "main_text", "Corrected source text applied to Dashboard.")
+        st.rerun()
+
     results = st.session_state.fact_results or []
     for i, c in enumerate(results):
         st.markdown(f"**{i + 1}. {c['claim']}**  \n{VERDICT_ICON[c['verdict']]} {c['verdict']}: {c['reason']}")
@@ -1004,6 +1009,11 @@ def draft_tab():
                 if st.session_state.ai_disclosure:
                     out += "\n\n---\n*Disclosure: This piece was drafted with AI assistance and reviewed by the author.*"
                 st.session_state.draft_out = out
+
+    if st.session_state.draft_out:
+        if st.button("CORRECT ME (Draft)", key="btn_correct_draft"):
+            apply_correct_me(st.session_state.draft_out, "draft_out", "Corrected draft applied.")
+            st.rerun()
 
     st.text_area("Generated draft (editable)", key="draft_out", height=380)
     if st.session_state.draft_out:
@@ -1041,27 +1051,36 @@ def reply_tab():
                 st.session_state.pop("reply_data", None)
 
     data = st.session_state.get("reply_data")
-    if not data:
-        return
-    bad = flagged_words(*[str(v) for v in data.values() if isinstance(v, str)])
-    if bad:
-        st.warning("A phrase may sound confrontational. Please review the wording before posting.")
-    st.markdown("**What they may care about:** " + str(data.get("what_they_may_care_about", "")))
-    st.markdown("**Validation line:** " + str(data.get("validation_line", "")))
-    st.markdown("**Short reply**")
-    st.code(str(data.get("short_reply", "")), language=None)
-    st.markdown("**Full reply**")
-    st.code(str(data.get("full_reply", "")), language=None)
-    st.markdown("**Socratic questions**")
-    for q in data.get("socratic_questions", []):
-        st.markdown(f"- {q}")
-    st.markdown("**Empathy (EAR):** " + str(data.get("empathy", "")))
-    st.markdown("**Ethos:** " + str(data.get("ethos", "")))
-    st.markdown("**Attention (EAR):** " + str(data.get("attention", "")))
-    st.markdown("**Logos:** " + str(data.get("logos", "")))
-    st.markdown("**Respect (EAR):** " + str(data.get("respect", "")))
-    st.markdown("**Pathos:** " + str(data.get("pathos", "")))
-    st.markdown("**Reader invitation:** " + str(data.get("reader_invitation", "")))
+    if data:
+        if st.button("CORRECT ME (Reply Coach outputs)", key="btn_correct_reply"):
+            # Correct the main reply fields
+            for field in ["short_reply", "full_reply", "reader_invitation"]:
+                if data.get(field):
+                    apply_correct_me(data[field], f"reply_{field}_temp")
+                    if f"reply_{field}_temp" in st.session_state:
+                        data[field] = st.session_state[f"reply_{field}_temp"]
+            st.session_state["reply_data"] = data
+            st.rerun()
+
+        bad = flagged_words(*[str(v) for v in data.values() if isinstance(v, str)])
+        if bad:
+            st.warning("A phrase may sound confrontational. Please review the wording before posting.")
+        st.markdown("**What they may care about:** " + str(data.get("what_they_may_care_about", "")))
+        st.markdown("**Validation line:** " + str(data.get("validation_line", "")))
+        st.markdown("**Short reply**")
+        st.code(str(data.get("short_reply", "")), language=None)
+        st.markdown("**Full reply**")
+        st.code(str(data.get("full_reply", "")), language=None)
+        st.markdown("**Socratic questions**")
+        for q in data.get("socratic_questions", []):
+            st.markdown(f"- {q}")
+        st.markdown("**Empathy (EAR):** " + str(data.get("empathy", "")))
+        st.markdown("**Ethos:** " + str(data.get("ethos", "")))
+        st.markdown("**Attention (EAR):** " + str(data.get("attention", "")))
+        st.markdown("**Logos:** " + str(data.get("logos", "")))
+        st.markdown("**Respect (EAR):** " + str(data.get("respect", "")))
+        st.markdown("**Pathos:** " + str(data.get("pathos", "")))
+        st.markdown("**Reader invitation:** " + str(data.get("reader_invitation", "")))
 
 def tone_progression_tab():
     st.subheader("Tone & Progression — Implicit Connections")
@@ -1098,6 +1117,14 @@ def tone_progression_tab():
     if not data:
         st.info("Pick a format, scope, and vibe, then generate.")
         return
+
+    if st.button("CORRECT ME (Tone & Progression)", key="btn_correct_tone"):
+        if data.get("starter_draft"):
+            apply_correct_me(data["starter_draft"], "tone_draft_temp")
+            if "tone_draft_temp" in st.session_state:
+                data["starter_draft"] = st.session_state.tone_draft_temp
+                st.session_state["tone_data"] = data
+                st.rerun()
 
     st.markdown("**Reusable meta-prompt**")
     st.code(data.get("meta_prompt", ""), language=None)
